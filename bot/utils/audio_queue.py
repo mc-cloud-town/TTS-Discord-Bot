@@ -44,23 +44,26 @@ class AudioQueue:
 
         while not queue.empty():
             item: AudioItem = await queue.get()
-            guild = item.voice_state.channel.guild
+            channel = item.voice_state.channel
+            guild = channel.guild
             voice_client: Optional[VoiceClient] = guild.voice_client
-
             try:
-                if not voice_client or not voice_client.is_connected():
-                    voice_client = await item.voice_state.channel.connect(
-                        timeout=20, reconnect=True
-                    )
-                elif voice_client.channel != item.voice_state.channel:
-                    await voice_client.move_to(item.voice_state.channel)
-
-                if voice_client and voice_client.is_connected():
-                    await self.__run_player(item.audio_data, voice_client)
+                if voice_client is None:
+                    voice_client = await channel.connect(timeout=20, reconnect=True)
+                elif not voice_client.is_connected():
+                    # 殘留 client（重連中/已斷）→ 必須先清掉，否則 connect() 直接拋
+                    await voice_client.disconnect(force=True)
+                    voice_client = await channel.connect(timeout=20, reconnect=True)
+                elif voice_client.channel != channel:
+                    await voice_client.move_to(channel)
+                if voice_client is None:
+                    self._log.warning("無法取得 voice client，丟棄此音訊")
+                    continue
+                await self.__run_player(item.audio_data, voice_client)
             except Exception as e:
                 self._log.error(f"播放循環錯誤: {e}")
-
-            queue.task_done()
+            finally:
+                queue.task_done()
             await asyncio.sleep(1)
 
     async def __run_player(self, audio_data: bytes, voice_client: VoiceClient):
