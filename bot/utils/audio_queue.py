@@ -30,44 +30,63 @@ class AudioQueue:
         queue = self.get_queue(item.guild_id)
         await queue.put(item)
 
-        if (
-            item.guild_id not in self._play_tasks
-            or self._play_tasks[item.guild_id].done()
-        ):
+        task = self._play_tasks.get(item.guild_id)
+        if task is None or task.done():
             self._log.debug("start to play audio")
             self._play_tasks[item.guild_id] = asyncio.create_task(
                 self._play_loop(item.guild_id)
             )
+
+    async def _ensure_voice_client(self, channel) -> Optional[VoiceClient]:
+        guild = channel.guild
+        vc: Optional[VoiceClient] = guild.voice_client
+        if vc is not None and not vc.is_connected():
+            self._log.warning("偵測到殘留 voice client，強制清理")
+            try:
+                await vc.disconnect(force=True)
+            except Exception as e:
+                self._log.warning(f"清理 voice client 失敗: {e}")
+            vc = None
+            await asyncio.sleep(0.5)
+        if vc is None:
+            try:
+                vc = await channel.connect(timeout=20, reconnect=True)
+            except Exception as e:
+                self._log.error(f"連接語音頻道失敗: {e}")
+                return None
+        if vc.channel != channel:
+            try:
+                await vc.move_to(channel)
+            except Exception as e:
+                self._log.error(f"移動語音頻道失敗: {e}")
+                return None
+        if not vc.is_connected():
+            self._log.error("voice client 最終仍未連線，放棄")
+            return None
+        return vc
 
     async def _play_loop(self, guild_id: int):
         queue = self.get_queue(guild_id)
 
         while not queue.empty():
             item: AudioItem = await queue.get()
-            channel = item.voice_state.channel
-            guild = channel.guild
-            voice_client: Optional[VoiceClient] = guild.voice_client
             try:
-                if voice_client is None:
-                    voice_client = await channel.connect(timeout=20, reconnect=True)
-                elif not voice_client.is_connected():
-                    # 殘留 client（重連中/已斷）→ 必須先清掉，否則 connect() 直接拋
-                    await voice_client.disconnect(force=True)
-                    voice_client = await channel.connect(timeout=20, reconnect=True)
-                elif voice_client.channel != channel:
-                    await voice_client.move_to(channel)
-                if voice_client is None:
-                    self._log.warning("無法取得 voice client，丟棄此音訊")
-                    continue
-                await self.__run_player(item.audio_data, voice_client)
+                vc = await self._ensure_voice_client(item.voice_state.channel)
+                if vc is None:
+                    self._log.warning("語音不可用，丟棄此音訊")
+                else:
+                    await self.__run_player(item.audio_data, vc)
             except Exception as e:
                 self._log.error(f"播放循環錯誤: {e}")
             finally:
                 queue.task_done()
+
             await asyncio.sleep(1)
 
+    # ---------------------------------------------------------------- player
     async def __run_player(self, audio_data: bytes, voice_client: VoiceClient):
-        """封裝播放邏輯，確保在這一階段是阻塞的 (直到播放結束)"""
+        if not voice_client.is_connected():
+            raise RuntimeError("播放前 voice client 已斷線")
         with NamedTemporaryFile(delete=False, suffix=".wav") as temp_file:
             temp_file.write(audio_data)
             temp_path = temp_file.name
@@ -86,11 +105,15 @@ class AudioQueue:
             await done.wait()
         finally:
             if os.path.exists(temp_path):
-                os.remove(temp_path)
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
             self._log.info("Finished playing and cleaned up temp file.")
 
+    # ---------------------------------------------------------------- clear
     def clear(self, guild_id: int):
-        if guild_id in self._queues:
-            self._queues[guild_id] = asyncio.Queue()
-        if guild_id in self._play_tasks:
-            self._play_tasks[guild_id].cancel()
+        self._queues[guild_id] = asyncio.Queue()
+        task = self._play_tasks.get(guild_id)
+        if task is not None and not task.done():
+            task.cancel()
