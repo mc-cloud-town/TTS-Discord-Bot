@@ -14,14 +14,14 @@ dependencies = [
     "python-dotenv",
     "pandas",
     "google-genai",
-    "disnake[voice]==2.11.0",
+    "disnake[voice]==2.12.2",
     "pillow==10.4.0",
     "protobuf==4.25.8",
     "pydub==0.25.1",
     # "PyNaCl==1.6.2",
     "requests==2.32.4",
 ]
-requires-python = ">=3.9, <3.13"
+requires-python = ">=3.12,<3.13"
 
 [tool.setuptools]
 packages = ["bot"]
