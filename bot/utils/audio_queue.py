@@ -4,7 +4,7 @@ from tempfile import NamedTemporaryFile
 from typing import NamedTuple, Optional
 from disnake import FFmpegPCMAudio, VoiceClient, VoiceState
 
-from utils import logger
+from utils.logger import logger
 
 
 class AudioItem(NamedTuple):
